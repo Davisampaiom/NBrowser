@@ -1,0 +1,7 @@
+/target
+/dist
+/browser
+/data/profile
+/data/settings.json
+/data/bookmarks.json
+*.csv
