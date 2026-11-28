@@ -20,7 +20,10 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { home: HOME_DEFAULT.into(), extensions: vec![] }
+        Self {
+            home: HOME_DEFAULT.into(),
+            extensions: vec![],
+        }
     }
 }
 
@@ -72,7 +75,10 @@ impl App {
     fn chrome_args(&self) -> Vec<String> {
         let mut args = vec![];
         if !self.config.extensions.is_empty() {
-            args.push(format!("--load-extension={}", self.config.extensions.join(",")));
+            args.push(format!(
+                "--load-extension={}",
+                self.config.extensions.join(",")
+            ));
         }
         args
     }
@@ -91,7 +97,10 @@ impl App {
     // ----- abas -----
 
     fn new_tab(&mut self, url: &str) {
-        self.tabs.push(Tab { title: "Nova aba".into(), url: url.into() });
+        self.tabs.push(Tab {
+            title: "Nova aba".into(),
+            url: url.into(),
+        });
         self.active = self.tabs.len() - 1;
         self.address = url.into();
         self.engine_new_tab(url);
@@ -101,7 +110,10 @@ impl App {
         if self.tabs.len() == 1 {
             // última aba: volta para a página inicial em vez de fechar
             let home = self.config.home.clone();
-            self.tabs[0] = Tab { title: "Nova aba".into(), url: home.clone() };
+            self.tabs[0] = Tab {
+                title: "Nova aba".into(),
+                url: home.clone(),
+            };
             self.address = home.clone();
             self.engine_navigate(&home);
             return;
@@ -145,19 +157,32 @@ impl eframe::App for App {
         let mut go: Option<String> = None;
 
         egui::TopBottomPanel::top("topbar")
-            .frame(Frame::none().fill(BAR_BG).inner_margin(Margin::symmetric(8.0, 6.0)))
+            .frame(
+                Frame::NONE
+                    .fill(BAR_BG)
+                    .inner_margin(Margin::symmetric(8, 6)),
+            )
             .show(ctx, |ui| {
                 // Linha 1: abas + menu de extensões
-                tab_action = tabs::tab_bar(ui, &self.tabs, self.active, &self.config.extensions);
+                tab_action =
+                    tabs::tab_bar(ui, &self.tabs, self.active, &self.config.extensions);
 
                 ui.add_space(6.0);
 
                 // Linha 2: navegação + endereço
                 ui.horizontal(|ui| {
-                    if ui.button("◀").clicked() { self.engine_back(); }
-                    if ui.button("▶").clicked() { self.engine_forward(); }
-                    if ui.button("⟳").clicked() { self.engine_reload(); }
-                    if ui.button("🏠").clicked() { go = Some(self.config.home.clone()); }
+                    if ui.button("◀").clicked() {
+                        self.engine_back();
+                    }
+                    if ui.button("▶").clicked() {
+                        self.engine_forward();
+                    }
+                    if ui.button("⟳").clicked() {
+                        self.engine_reload();
+                    }
+                    if ui.button("🏠").clicked() {
+                        go = Some(self.config.home.clone());
+                    }
 
                     let resp = ui.add_sized(
                         [ui.available_width(), 26.0],
@@ -173,12 +198,17 @@ impl eframe::App for App {
         if let Some(a) = tab_action {
             match a {
                 TabAction::Select(i) => self.select_tab(i),
-                TabAction::New => { let h = self.config.home.clone(); self.new_tab(&h); }
+                TabAction::New => {
+                    let h = self.config.home.clone();
+                    self.new_tab(&h);
+                }
                 TabAction::Close(i) => self.close_tab(i),
                 TabAction::OpenUrl(u) => self.new_tab(&u),
                 TabAction::AddExtension => {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.config.extensions.push(dir.to_string_lossy().to_string());
+                        self.config
+                            .extensions
+                            .push(dir.to_string_lossy().to_string());
                         self.save_config();
                     }
                 }
@@ -195,7 +225,7 @@ impl eframe::App for App {
 
         // Área onde o conteúdo do Chrome aparece
         egui::CentralPanel::default()
-            .frame(Frame::none())
+            .frame(Frame::NONE)
             .show(ctx, |_ui| {});
     }
 }
@@ -207,8 +237,12 @@ fn main() -> eframe::Result<()> {
             .with_title("Nexus Browser"),
         ..Default::default()
     };
-    eframe::run_native("Nexus Browser", options, Box::new(|cc| {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Ok(Box::new(App::new()))
-    }))
+    eframe::run_native(
+        "Nexus Browser",
+        options,
+        Box::new(|cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App::new()))
+        }),
+    )
 }
