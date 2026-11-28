@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Rounding, Sense, Vec2, pos2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Vec2, pos2};
 
 pub struct Tab {
     pub title: String,
@@ -9,8 +9,8 @@ pub enum TabAction {
     Select(usize),
     Close(usize),
     New,
-    OpenUrl(String),      // abre uma URL em nova aba
-    AddExtension,         // escolher pasta da extensão
+    OpenUrl(String),
+    AddExtension,
     RemoveExtension(usize),
 }
 
@@ -34,15 +34,21 @@ pub fn tab_bar(
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(180.0, 30.0), Sense::click());
             let hovered = resp.hovered();
 
-            let fill = if is_active { ACTIVE } else if hovered { HOVER } else { Color32::TRANSPARENT };
-            ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
+            let fill = if is_active {
+                ACTIVE
+            } else if hovered {
+                HOVER
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
 
             if is_active {
                 let line = Rect::from_min_size(
                     pos2(rect.left() + 12.0, rect.bottom() - 2.0),
                     Vec2::new(rect.width() - 24.0, 2.0),
                 );
-                ui.painter().rect_filled(line, Rounding::same(1.0), ACCENT);
+                ui.painter().rect_filled(line, CornerRadius::same(1), ACCENT);
             }
 
             let mut title = tab.title.clone();
@@ -58,11 +64,15 @@ pub fn tab_bar(
             );
 
             // botão fechar
-            let close_rect = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(18.0));
+            let close_rect = Rect::from_center_size(
+                pos2(rect.right() - 16.0, rect.center().y),
+                Vec2::splat(18.0),
+            );
             let close_resp = ui.interact(close_rect, ui.id().with(("close", i)), Sense::click());
             if is_active || hovered {
                 if close_resp.hovered() {
-                    ui.painter().circle_filled(close_rect.center(), 9.0, Color32::from_white_alpha(30));
+                    ui.painter()
+                        .circle_filled(close_rect.center(), 9.0, Color32::from_white_alpha(30));
                 }
                 ui.painter().text(
                     close_rect.center(),
@@ -81,7 +91,10 @@ pub fn tab_bar(
         }
 
         // botão +
-        if ui.add(egui::Button::new("＋").rounding(Rounding::same(8.0)).frame(false)).clicked() {
+        if ui
+            .add(egui::Button::new("＋").corner_radius(CornerRadius::same(8)).frame(false))
+            .clicked()
+        {
             action = Some(TabAction::New);
         }
 
