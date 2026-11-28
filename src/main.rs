@@ -5,22 +5,22 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use wry::{
+    dpi::{LogicalPosition, LogicalSize, Position, Size},
+    Rect, WebContext, WebView, WebViewBuilder,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Settings {
-    browser_exe: String,
-    extension_dir: String,
     home_url: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            browser_exe: "browser/chrome.exe".into(),
-            extension_dir: String::new(),
-            home_url: "https://www.google.com".into(),
-        }
+        Self { home_url: "https://www.google.com".into() }
     }
 }
 
@@ -30,6 +30,33 @@ struct Bookmark {
     url: String,
 }
 
+struct Tab {
+    webview: Option<WebView>,
+    url: String,
+    title: Arc<Mutex<String>>,
+}
+
+impl Tab {
+    fn empty() -> Self {
+        Self { webview: None, url: String::new(), title: Arc::new(Mutex::new(String::new())) }
+    }
+    fn display_title(&self) -> String {
+        let t = self.title.lock().map(|t| t.clone()).unwrap_or_default();
+        let t = if !t.trim().is_empty() {
+            t
+        } else if !self.url.is_empty() {
+            self.url.clone()
+        } else {
+            "Nova aba".to_string()
+        };
+        if t.chars().count() > 18 {
+            format!("{}…", t.chars().take(18).collect::<String>())
+        } else {
+            t
+        }
+    }
+}
+
 struct NexusApp {
     settings: Settings,
     address: String,
@@ -37,28 +64,47 @@ struct NexusApp {
     status: String,
     settings_open: bool,
     bookmarks_open: bool,
-    tabs: Vec<String>,
+    tabs: Vec<Tab>,
     active_tab: usize,
+    web_context: WebContext,
+    pending_tabs: Arc<Mutex<Vec<String>>>,
+    content_rect: egui::Rect,
 }
 
 impl NexusApp {
     fn root() -> PathBuf {
-        std::env::current_exe().ok()
+        std::env::current_exe()
+            .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn settings_path() -> PathBuf { Self::root().join("data").join("settings.json") }
     fn bookmarks_path() -> PathBuf { Self::root().join("data").join("bookmarks.json") }
+    fn profile_path() -> PathBuf { Self::root().join("data").join("profile") }
 
     fn load() -> Self {
         let settings: Settings = fs::read_to_string(Self::settings_path())
-            .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let bookmarks = fs::read_to_string(Self::bookmarks_path())
-            .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let home = settings.home_url.clone();
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let bookmarks: Vec<Bookmark> = fs::read_to_string(Self::bookmarks_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let profile = Self::profile_path();
+        let _ = fs::create_dir_all(&profile);
         Self {
-            settings, address: home.clone(), bookmarks, status: "Pronto".into(),
-            settings_open: false, bookmarks_open: false, tabs: vec![home], active_tab: 0,
+            settings,
+            address: String::new(),
+            bookmarks,
+            status: "Pronto".into(),
+            settings_open: false,
+            bookmarks_open: false,
+            tabs: vec![Tab::empty()],
+            active_tab: 0,
+            web_context: WebContext::new(Some(profile)),
+            pending_tabs: Arc::new(Mutex::new(Vec::new())),
+            content_rect: egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, 500.0)),
         }
     }
 
@@ -84,16 +130,11 @@ impl NexusApp {
         }
     }
 
-    fn browser_path(&self) -> PathBuf {
-        let p = PathBuf::from(&self.settings.browser_exe);
-        if p.is_absolute() { p } else { Self::root().join(p) }
-    }
-
     fn normalize_url(value: &str) -> String {
         let v = value.trim();
         if v.is_empty() { return "about:blank".into(); }
         if v.starts_with("http://") || v.starts_with("https://") ||
-           v.starts_with("file://") || v.starts_with("chrome://") {
+           v.starts_with("file://") || v.starts_with("about:") {
             v.to_string()
         } else if v.contains('.') && !v.contains(' ') {
             format!("https://{v}")
@@ -102,34 +143,65 @@ impl NexusApp {
         }
     }
 
-    fn open_url(&mut self, raw: &str) {
-        let url = Self::normalize_url(raw);
-        let exe = self.browser_path();
-        if !exe.exists() {
-            self.status = format!("Chromium não encontrado: {}. Execute scripts\\download-browser.ps1.", exe.display());
-            return;
+    fn bounds(&self) -> Rect {
+        let r = self.content_rect;
+        Rect {
+            position: Position::Logical(LogicalPosition::new(r.min.x as f64, r.min.y as f64)),
+            size: Size::Logical(LogicalSize::new(r.width().max(1.0) as f64, r.height().max(1.0) as f64)),
         }
-        let profile = Self::root().join("data").join("profile");
-        let mut cmd = Command::new(exe);
-        cmd.arg(format!("--user-data-dir={}", profile.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-sync")
-            .arg("--new-window")
-            .arg(format!("--app={url}"));
-        let ext = self.settings.extension_dir.trim();
-        if !ext.is_empty() && Path::new(ext).exists() {
-            cmd.arg(format!("--load-extension={ext}"));
-        }
-        match cmd.spawn() {
-            Ok(_) => {
+    }
+
+    fn create_webview(&mut self, frame: &eframe::Frame, idx: usize, url: &str) {
+        let title = self.tabs[idx].title.clone();
+        let pending = self.pending_tabs.clone();
+        let bounds = self.bounds();
+        let result = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_url(url)
+            .with_bounds(bounds)
+            .with_document_title_changed_handler(move |t| {
+                if let Ok(mut g) = title.lock() { *g = t; }
+            })
+            .with_new_window_req_handler(move |u| {
+                if let Ok(mut g) = pending.lock() { g.push(u); }
+                false
+            })
+            .build_as_child(frame);
+        match result {
+            Ok(wv) => {
+                self.tabs[idx].webview = Some(wv);
                 self.status = format!("Abrindo {url}");
-                if !self.tabs.iter().any(|t| t == &url) { self.tabs.push(url.clone()); }
-                self.active_tab = self.tabs.len().saturating_sub(1);
-                self.address = url;
             }
-            Err(e) => self.status = format!("Não foi possível iniciar Chromium: {e}"),
+            Err(e) => self.status = format!("Erro ao criar a aba (WebView2 instalado?): {e}"),
         }
+    }
+
+    fn navigate(&mut self, frame: &eframe::Frame, raw: &str) {
+        let url = Self::normalize_url(raw);
+        let i = self.active_tab;
+        if self.tabs[i].webview.is_some() {
+            if let Some(wv) = &self.tabs[i].webview {
+                let _ = wv.load_url(&url);
+            }
+        } else {
+            self.create_webview(frame, i, &url);
+        }
+        self.tabs[i].url = url.clone();
+        self.address = url;
+    }
+
+    fn new_tab_with(&mut self, frame: &eframe::Frame, url: Option<String>) {
+        self.tabs.push(Tab::empty());
+        self.active_tab = self.tabs.len() - 1;
+        self.address.clear();
+        if let Some(u) = url { self.navigate(frame, &u); }
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i < self.tabs.len() { self.tabs.remove(i); }
+        if self.tabs.is_empty() { self.tabs.push(Tab::empty()); }
+        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        if i < self.active_tab { self.active_tab = self.active_tab.saturating_sub(1); }
+        self.address = self.tabs[self.active_tab].url.clone();
     }
 
     fn import_bookmarks(&mut self) {
@@ -161,7 +233,24 @@ impl NexusApp {
 }
 
 impl eframe::App for NexusApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Links que pedem nova janela (target=_blank) viram novas abas
+        let new_urls: Vec<String> = self.pending_tabs.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
+        for u in new_urls { self.new_tab_with(frame, Some(u)); }
+
+        let overlay = self.settings_open || self.bookmarks_open;
+        let mut go: Option<String> = None;
+        let mut want_new_tab = false;
+        let mut select: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let mut back = false;
+        let mut forward = false;
+        let mut reload = false;
+        let mut home = false;
+        let mut address_focused = false;
+
+        let titles: Vec<String> = self.tabs.iter().map(|t| t.display_title()).collect();
+
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("◈ NEXUS");
@@ -172,51 +261,51 @@ impl eframe::App for NexusApp {
                 });
             });
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("＋ Nova aba").clicked() {
-                    let home = self.settings.home_url.clone();
-                    self.tabs.push(home.clone());
-                    self.active_tab = self.tabs.len() - 1;
-                    self.address = home.clone();
-                    self.open_url(&home);
+            ui.horizontal_wrapped(|ui| {
+                for (i, title) in titles.iter().enumerate() {
+                    if ui.selectable_label(i == self.active_tab, title).clicked() { select = Some(i); }
+                    if ui.small_button("×").on_hover_text("Fechar aba").clicked() { close = Some(i); }
+                    ui.add_space(6.0);
                 }
-                ui.add_space(8.0);
-                for i in 0..self.tabs.len() {
-                    let label = format!("{} {}", if i == self.active_tab { "●" } else { "○" }, i + 1);
-                    if ui.selectable_label(i == self.active_tab, label).clicked() {
-                        self.active_tab = i;
-                        self.address = self.tabs[i].clone();
-                    }
-                }
-                if self.tabs.len() > 1 && ui.small_button("×").on_hover_text("Fechar aba selecionada").clicked() {
-                    self.tabs.remove(self.active_tab);
-                    self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
-                    if let Some(url) = self.tabs.get(self.active_tab) { self.address = url.clone(); }
-                }
+                if ui.button("＋").on_hover_text("Nova aba").clicked() { want_new_tab = true; }
             });
             ui.horizontal(|ui| {
-                if ui.button("←").on_hover_text("Voltar (na janela Chromium)").clicked() {
-                    self.status = "Use Alt+Seta esquerda na janela Chromium para voltar.".into();
-                }
-                if ui.button("↻").on_hover_text("Recarregar (na janela Chromium)").clicked() {
-                    self.status = "Use Ctrl+R na janela Chromium para recarregar.".into();
-                }
-                let response = ui.add_sized([ui.available_width() - 76.0, 30.0],
+                if ui.button("←").on_hover_text("Voltar").clicked() { back = true; }
+                if ui.button("→").on_hover_text("Avançar").clicked() { forward = true; }
+                if ui.button("↻").on_hover_text("Recarregar").clicked() { reload = true; }
+                if ui.button("🏠").on_hover_text("Página inicial").clicked() { home = true; }
+                let response = ui.add_sized([ui.available_width() - 60.0, 30.0],
                     egui::TextEdit::singleline(&mut self.address).hint_text("Pesquisar ou digitar endereço"));
+                address_focused = response.has_focus();
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    let url = self.address.clone();
-                    if let Some(t) = self.tabs.get_mut(self.active_tab) { *t = Self::normalize_url(&url); }
-                    self.open_url(&url);
+                    go = Some(self.address.clone());
                 }
-                if ui.button("Ir ↗").clicked() {
-                    let url = self.address.clone();
-                    if let Some(t) = self.tabs.get_mut(self.active_tab) { *t = Self::normalize_url(&url); }
-                    self.open_url(&url);
-                }
+                if ui.button("Ir ↗").clicked() { go = Some(self.address.clone()); }
             });
         });
 
+        // Área onde as abas (WebViews) ficam
+        self.content_rect = ctx.available_rect();
+
+        if let Some(i) = select {
+            self.active_tab = i;
+            self.address = self.tabs[i].url.clone();
+        }
+        if let Some(i) = close { self.close_tab(i); }
+        if want_new_tab { self.new_tab_with(frame, None); }
+        if back || forward || reload {
+            if let Some(wv) = &self.tabs[self.active_tab].webview {
+                if back { let _ = wv.evaluate_script("history.back()"); }
+                if forward { let _ = wv.evaluate_script("history.forward()"); }
+                if reload { let _ = wv.reload(); }
+            }
+        }
+        if home { go = Some(self.settings.home_url.clone()); }
+
+        let active_has_web = self.tabs[self.active_tab].webview.is_some();
+
         egui::CentralPanel::default().show(ctx, |ui| {
+            if active_has_web && !overlay { return; }
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
                 ui.label(egui::RichText::new("NEXUS").size(42.0).strong());
@@ -226,16 +315,16 @@ impl eframe::App for NexusApp {
                     ui.add_space((ui.available_width() - 420.0).max(0.0) / 2.0);
                     let r = ui.add_sized([420.0, 38.0], egui::TextEdit::singleline(&mut self.address).hint_text("O que você quer acessar?"));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let u = self.address.clone(); self.open_url(&u);
+                        go = Some(self.address.clone());
                     }
                 });
                 ui.add_space(20.0);
-                if ui.button("Abrir página").clicked() { let u = self.address.clone(); self.open_url(&u); }
+                if ui.button("Abrir página").clicked() { go = Some(self.address.clone()); }
                 ui.add_space(26.0);
                 ui.label(egui::RichText::new("ATALHOS").small().color(egui::Color32::GRAY));
                 ui.horizontal_wrapped(|ui| {
                     for (name, url) in [("Google", "https://www.google.com"), ("YouTube", "https://www.youtube.com"), ("Brave Search", "https://search.brave.com"), ("GitHub", "https://github.com")] {
-                        if ui.button(name).clicked() { self.address = url.into(); self.open_url(url); }
+                        if ui.button(name).clicked() { go = Some(url.to_string()); }
                     }
                 });
                 ui.add_space(24.0);
@@ -246,22 +335,15 @@ impl eframe::App for NexusApp {
         if self.settings_open {
             let mut open = self.settings_open;
             let mut save = false;
-            let mut open_pw = false;
             egui::Window::new("Configurações do Nexus").open(&mut open).show(ctx, |ui| {
-                ui.label("Executável Chromium (relativo à pasta do Nexus ou caminho completo)");
-                ui.text_edit_singleline(&mut self.settings.browser_exe);
-                ui.label("Pasta de extensão descompactada (opcional)");
-                ui.text_edit_singleline(&mut self.settings.extension_dir);
                 ui.label("Página inicial");
                 ui.text_edit_singleline(&mut self.settings.home_url);
                 if ui.button("Salvar configurações").clicked() { save = true; }
                 ui.separator();
                 ui.label("Dados do perfil ficam em data/profile.");
-                if ui.button("Abrir gerenciador de senhas do Chromium").clicked() { open_pw = true; }
             });
             self.settings_open = open;
             if save { self.save_settings(); }
-            if open_pw { self.open_url("chrome://password-manager/settings"); }
         }
 
         if self.bookmarks_open {
@@ -281,15 +363,43 @@ impl eframe::App for NexusApp {
             });
             self.bookmarks_open = open;
             if import { self.import_bookmarks(); }
-            if let Some(url) = chosen { self.address = url.clone(); self.open_url(&url); }
+            if let Some(url) = chosen { go = Some(url); self.bookmarks_open = false; }
         }
+
+        if let Some(u) = go { self.navigate(frame, &u); }
+
+        // Mostrar só a aba ativa; esconder todas enquanto uma janela do egui estiver aberta
+        let overlay = self.settings_open || self.bookmarks_open;
+        let bounds = self.bounds();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Some(wv) = &tab.webview {
+                let visible = i == self.active_tab && !overlay;
+                let _ = wv.set_visible(visible);
+                if visible { let _ = wv.set_bounds(bounds); }
+            }
+        }
+
+        // Manter a barra de endereço sincronizada com a página atual
+        if !address_focused {
+            let i = self.active_tab;
+            if let Some(wv) = &self.tabs[i].webview {
+                if let Ok(u) = wv.url() {
+                    if !u.is_empty() && u != self.address {
+                        self.address = u.clone();
+                        self.tabs[i].url = u;
+                    }
+                }
+            }
+        }
+
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 }
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 620.0])
+            .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([700.0, 480.0])
             .with_title("Nexus Browser"),
         ..Default::default()
