@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,7 @@ struct NexusApp {
     web_context: WebContext,
     pending_tabs: Arc<Mutex<Vec<String>>>,
     content_rect: egui::Rect,
+    started: bool,
 }
 
 impl NexusApp {
@@ -104,7 +105,8 @@ impl NexusApp {
             active_tab: 0,
             web_context: WebContext::new(Some(profile)),
             pending_tabs: Arc::new(Mutex::new(Vec::new())),
-            content_rect: egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, 500.0)),
+            content_rect: egui::Rect::from_min_size(egui::pos2(0.0, 70.0), egui::vec2(800.0, 500.0)),
+            started: false,
         }
     }
 
@@ -252,47 +254,51 @@ impl eframe::App for NexusApp {
         let titles: Vec<String> = self.tabs.iter().map(|t| t.display_title()).collect();
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("◈ NEXUS");
-                ui.label(egui::RichText::new("BROWSER").small().color(egui::Color32::from_rgb(110, 170, 220)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⚙").on_hover_text("Configurações").clicked() { self.settings_open = true; }
-                    if ui.button("★").on_hover_text("Favoritos").clicked() { self.bookmarks_open = !self.bookmarks_open; }
-                });
-            });
-            ui.separator();
+            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 for (i, title) in titles.iter().enumerate() {
                     if ui.selectable_label(i == self.active_tab, title).clicked() { select = Some(i); }
                     if ui.small_button("×").on_hover_text("Fechar aba").clicked() { close = Some(i); }
                     ui.add_space(6.0);
                 }
-                if ui.button("＋").on_hover_text("Nova aba").clicked() { want_new_tab = true; }
+                if ui.button("+").on_hover_text("Nova aba").clicked() { want_new_tab = true; }
             });
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if ui.button("←").on_hover_text("Voltar").clicked() { back = true; }
-                if ui.button("→").on_hover_text("Avançar").clicked() { forward = true; }
+                if ui.button("<").on_hover_text("Voltar").clicked() { back = true; }
+                if ui.button(">").on_hover_text("Avançar").clicked() { forward = true; }
                 if ui.button("↻").on_hover_text("Recarregar").clicked() { reload = true; }
                 if ui.button("🏠").on_hover_text("Página inicial").clicked() { home = true; }
-                let response = ui.add_sized([ui.available_width() - 60.0, 30.0],
+                let response = ui.add_sized([(ui.available_width() - 80.0).max(100.0), 28.0],
                     egui::TextEdit::singleline(&mut self.address).hint_text("Pesquisar ou digitar endereço"));
                 address_focused = response.has_focus();
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     go = Some(self.address.clone());
                 }
-                if ui.button("Ir ↗").clicked() { go = Some(self.address.clone()); }
+                if ui.button("★").on_hover_text("Favoritos").clicked() { self.bookmarks_open = !self.bookmarks_open; }
+                if ui.button("⚙").on_hover_text("Configurações").clicked() { self.settings_open = true; }
             });
+            ui.add_space(2.0);
         });
 
         // Área onde as abas (WebViews) ficam
         self.content_rect = ctx.available_rect();
+
+        if !self.started {
+            self.started = true;
+            let h = self.settings.home_url.clone();
+            if !h.trim().is_empty() { go = Some(h); }
+        }
 
         if let Some(i) = select {
             self.active_tab = i;
             self.address = self.tabs[i].url.clone();
         }
         if let Some(i) = close { self.close_tab(i); }
-        if want_new_tab { self.new_tab_with(frame, None); }
+        if want_new_tab {
+            let h = self.settings.home_url.clone();
+            self.new_tab_with(frame, if h.trim().is_empty() { None } else { Some(h) });
+        }
         if back || forward || reload {
             if let Some(wv) = &self.tabs[self.active_tab].webview {
                 if back { let _ = wv.evaluate_script("history.back()"); }
@@ -304,7 +310,7 @@ impl eframe::App for NexusApp {
 
         let active_has_web = self.tabs[self.active_tab].webview.is_some();
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(69, 72, 75))).show(ctx, |ui| {
             if active_has_web && !overlay { return; }
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
@@ -404,5 +410,17 @@ fn main() -> eframe::Result<()> {
             .with_title("Nexus Browser"),
         ..Default::default()
     };
-    eframe::run_native("Nexus Browser", options, Box::new(|_cc| Ok(Box::new(NexusApp::load()))))
+    eframe::run_native("Nexus Browser", options, Box::new(|cc| {
+        let mut v = egui::Visuals::dark();
+        v.panel_fill = egui::Color32::from_rgb(43, 46, 48);
+        v.extreme_bg_color = egui::Color32::from_rgb(93, 97, 99);
+        v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(93, 97, 99);
+        v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(110, 114, 116);
+        let r = egui::CornerRadius::same(4);
+        v.widgets.inactive.corner_radius = r;
+        v.widgets.hovered.corner_radius = r;
+        v.widgets.active.corner_radius = r;
+        cc.egui_ctx.set_visuals(v);
+        Ok(Box::new(NexusApp::load()))
+    }))
 }
