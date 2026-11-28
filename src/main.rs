@@ -51,7 +51,7 @@ impl NexusApp {
     fn bookmarks_path() -> PathBuf { Self::root().join("data").join("bookmarks.json") }
 
     fn load() -> Self {
-        let settings = fs::read_to_string(Self::settings_path())
+        let settings: Settings = fs::read_to_string(Self::settings_path())
             .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let bookmarks = fs::read_to_string(Self::bookmarks_path())
             .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -244,36 +244,44 @@ impl eframe::App for NexusApp {
         });
 
         if self.settings_open {
-            egui::Window::new("Configurações do Nexus").open(&mut self.settings_open).show(ctx, |ui| {
+            let mut open = self.settings_open;
+            let mut save = false;
+            let mut open_pw = false;
+            egui::Window::new("Configurações do Nexus").open(&mut open).show(ctx, |ui| {
                 ui.label("Executável Chromium (relativo à pasta do Nexus ou caminho completo)");
                 ui.text_edit_singleline(&mut self.settings.browser_exe);
                 ui.label("Pasta de extensão descompactada (opcional)");
                 ui.text_edit_singleline(&mut self.settings.extension_dir);
                 ui.label("Página inicial");
                 ui.text_edit_singleline(&mut self.settings.home_url);
-                if ui.button("Salvar configurações").clicked() { self.save_settings(); }
+                if ui.button("Salvar configurações").clicked() { save = true; }
                 ui.separator();
                 ui.label("Dados do perfil ficam em data/profile.");
-                if ui.button("Abrir gerenciador de senhas do Chromium").clicked() {
-                    self.open_url("chrome://password-manager/settings");
-                }
+                if ui.button("Abrir gerenciador de senhas do Chromium").clicked() { open_pw = true; }
             });
+            self.settings_open = open;
+            if save { self.save_settings(); }
+            if open_pw { self.open_url("chrome://password-manager/settings"); }
         }
 
         if self.bookmarks_open {
-            egui::Window::new("Favoritos").open(&mut self.bookmarks_open).show(ctx, |ui| {
-                if ui.button("Importar favoritos HTML do Brave/Edge").clicked() { self.import_bookmarks(); }
+            let mut open = self.bookmarks_open;
+            let mut import = false;
+            let mut chosen: Option<String> = None;
+            egui::Window::new("Favoritos").open(&mut open).show(ctx, |ui| {
+                if ui.button("Importar favoritos HTML do Brave/Edge").clicked() { import = true; }
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    let mut chosen: Option<String> = None;
                     for b in &self.bookmarks {
                         if ui.selectable_label(false, format!("★ {}  —  {}", b.title, b.url)).clicked() {
                             chosen = Some(b.url.clone());
                         }
                     }
-                    if let Some(url) = chosen { self.address = url.clone(); self.open_url(&url); }
                 });
             });
+            self.bookmarks_open = open;
+            if import { self.import_bookmarks(); }
+            if let Some(url) = chosen { self.address = url.clone(); self.open_url(&url); }
         }
     }
 }
