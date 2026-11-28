@@ -18,16 +18,11 @@ jobs:
       - name: Compilar
         run: cargo build --release
 
-      - name: Baixar Chromium portátil
-        shell: pwsh
-        run: ./scripts/download-browser.ps1
-
       - name: Montar pasta dist
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/nexus-browser.exe dist/NexusBrowser.exe
-          Copy-Item browser dist/browser -Recurse
           if (Test-Path data) { Copy-Item data dist/data -Recurse }
 
       - uses: actions/upload-artifact@v4
